@@ -1,0 +1,58 @@
+cmake_minimum_required(VERSION 3.24)
+project(HideTheBible VERSION 1.0.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
+enable_testing()
+
+if(NOT WIN32)
+    # The rules only. Build the mod with cmake/mingw.cmake.
+    add_executable(logic_tests tests/logic_tests.cpp)
+    target_include_directories(logic_tests PRIVATE src)
+    target_compile_options(logic_tests PRIVATE -Wall -Wextra -Werror)
+    add_test(NAME logic COMMAND logic_tests)
+    return()
+endif()
+
+# VISE's plugin headers (MIT), fetched and not kept in this repository.
+set(VISE_SDK_INCLUDE_DIR "" CACHE PATH "A local VISE sdk/include, instead of fetching it")
+if(NOT VISE_SDK_INCLUDE_DIR)
+    set(VISE_TAG v0.9.8)
+    set(VISE_SDK_INCLUDE_DIR "${CMAKE_BINARY_DIR}/vise-sdk")
+    set(vise_h_sha256 d19f491571f5495ebacb2284e8947f0008629cfe001479e794f94f2c0b365d24)
+    set(vise_hpp_sha256 80ad9d091bbd4ca05745ddb5136c1cbbd068d588879a151b1debd99393ca95c9)
+    foreach(header vise.h vise.hpp)
+        string(REPLACE "." "_" key ${header})
+        file(DOWNLOAD "https://raw.githubusercontent.com/letilav0/VISE/${VISE_TAG}/sdk/include/${header}"
+             "${VISE_SDK_INCLUDE_DIR}/${header}" EXPECTED_HASH SHA256=${${key}_sha256} TLS_VERIFY ON)
+    endforeach()
+endif()
+
+function(harden target)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4 /WX /permissive- /utf-8)
+    else()
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Werror)
+        target_link_options(${target} PRIVATE -static -s)
+    endif()
+endfunction()
+
+add_library(HideTheBible MODULE src/plugin.cpp)
+target_include_directories(HideTheBible SYSTEM PRIVATE "${VISE_SDK_INCLUDE_DIR}")
+target_compile_definitions(HideTheBible PRIVATE MOD_VERSION="${PROJECT_VERSION}")
+set_target_properties(HideTheBible PROPERTIES PREFIX "" SUFFIX ".asi")
+harden(HideTheBible)
+
+# A stand-in host, game image and controller around the real .asi.
+add_library(fake_xinput SHARED tests/fake_xinput.cpp)
+set_target_properties(fake_xinput PROPERTIES PREFIX "" OUTPUT_NAME xinput1_4)
+harden(fake_xinput)
+add_executable(plugin_tests tests/plugin_tests.cpp)
+target_include_directories(plugin_tests SYSTEM PRIVATE "${VISE_SDK_INCLUDE_DIR}")
+harden(plugin_tests)
+add_dependencies(plugin_tests HideTheBible fake_xinput)
+add_test(NAME plugin COMMAND plugin_tests $<TARGET_FILE:HideTheBible> $<TARGET_FILE:fake_xinput>)
