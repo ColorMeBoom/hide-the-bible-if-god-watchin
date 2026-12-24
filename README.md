@@ -12,7 +12,7 @@ A controller mod for the game's story mode. The game keeps score of your moralit
 | One long buzz | The Bible is hidden: penalties are ignored |
 | Two short buzzes | The Bible is back out: penalties count again |
 
-A hint in the game says the same once you resume. Do it again to switch back. Closing the game also switches it back: every session starts with penalties on.
+A message over the pause menu says the same and stays until you resume. If it can't be shown, a short hint appears after resuming instead. Do it again to switch back. Closing the game also switches it back: every session starts with penalties on.
 
 While it is on:
 

@@ -7,6 +7,7 @@
 // controller is read on a thread of the mod's own. Penalties are stopped where
 // the game applies them, not undone afterwards.
 
+#include "banner.hpp"
 #include "logic.hpp"
 
 #include <vise.hpp>
@@ -90,6 +91,7 @@ constexpr std::uint64_t show_hint_native = 0x56495345484E5431; // VISE::_SHOW_HI
 std::atomic<bool> g_hidden{false};
 std::atomic<std::uint32_t> g_blocked{0};
 std::atomic<std::uint32_t> g_toggles{0};
+std::atomic<bool> g_told{false}; // the last toggle's message was shown while paused
 std::atomic<std::uint32_t> g_pause_seen{0}; // every pause signal seen this session, for the log
 std::atomic<std::uint32_t> g_pads_seen{0};  // controllers that answered during a pause, one bit each
 
@@ -252,8 +254,7 @@ bool wait(DWORD ms) noexcept
     return ::WaitForSingleObject(g_stop, ms) == WAIT_TIMEOUT;
 }
 
-// The pause menu holds the game's hint box back, so the controller answers
-// first: one long buzz when penalties go off, two short ones when they return.
+// The controller answers too: one long buzz when penalties go off, two short ones when they return.
 void buzz(SetStateFn set_state, DWORD pad, bool now_hidden) noexcept
 {
     if (!set_state)
@@ -338,6 +339,7 @@ DWORD WINAPI watch_controller(void*)
         return 0;
 
     const Sounds sounds;
+    bible::Banner banner;
     std::array<bible::PausedChord, pad_count> chords{};
     std::array<ULONGLONG, pad_count> ask_again{};
     bool is_paused = false;
@@ -346,10 +348,13 @@ DWORD WINAPI watch_controller(void*)
         is_paused = signals != 0;
         g_pause_seen.fetch_or(signals, std::memory_order_relaxed);
         if (!is_paused) {
+            banner.hide();
+            banner.update();
             for (auto& chord : chords)
                 (void)chord.update(false, 0);
             continue;
         }
+        banner.update();
         const ULONGLONG now = ::GetTickCount64();
         for (DWORD pad = 0; pad < pad_count; ++pad) {
             if (now < ask_again[pad])
@@ -365,6 +370,9 @@ DWORD WINAPI watch_controller(void*)
                 continue;
             const bool now_hidden = !g_hidden.load(std::memory_order_relaxed);
             g_hidden.store(now_hidden, std::memory_order_relaxed);
+            g_told.store(now_hidden ? banner.show(L"Bible hidden", L"Morality penalties are off")
+                                    : banner.show(L"Bible back out", L"Morality penalties count again"),
+                         std::memory_order_relaxed);
             g_toggles.fetch_add(1, std::memory_order_release);
             sounds.play(now_hidden);
             buzz(set_state, pad, now_hidden);
@@ -374,14 +382,18 @@ DWORD WINAPI watch_controller(void*)
 }
 
 // ---------------------------------------------------------------------------
-// The script tick: stopped while paused, so this speaks up on return to play.
+// The script tick: stopped while paused, so this runs on return to play.
 
+// The game's hint box gets in the way of play, so it is only for when the
+// message could not be shown over the pause menu, and it is short.
 void show_hint(const char* title, const char* body) noexcept
 {
+    if (g_told.load(std::memory_order_relaxed))
+        return;
     vise::NativeCall call;
     call.push_u64(reinterpret_cast<std::uintptr_t>(title));
     call.push_u64(reinterpret_cast<std::uintptr_t>(body));
-    call.push_f32(5.0f);
+    call.push_f32(2.5f);
     for (int i = 0; i < 4; ++i)
         call.push_u32(0);
     (void)g_host.invoke_native(show_hint_native, call);

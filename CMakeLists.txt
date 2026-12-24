@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(HideTheBible VERSION 1.1.0 LANGUAGES CXX)
+project(HideTheBible VERSION 1.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -45,6 +45,7 @@ add_library(HideTheBible MODULE src/plugin.cpp)
 target_include_directories(HideTheBible SYSTEM PRIVATE "${VISE_SDK_INCLUDE_DIR}")
 target_compile_definitions(HideTheBible PRIVATE MOD_VERSION="${PROJECT_VERSION}")
 set_target_properties(HideTheBible PROPERTIES PREFIX "" SUFFIX ".asi")
+target_link_libraries(HideTheBible PRIVATE user32 gdi32)
 harden(HideTheBible)
 
 # A stand-in host, game image and controller around the real .asi.
