@@ -103,6 +103,8 @@ void build_image()
                     0xC3}); // mov eax, [rax+4]
     put(0x523C900, {0x8A, 0x05, 0xDA, 0x19, 0x98, 0x05, 0xC3});
     put(0x523C910, {0x0F, 0xB6, 0x05, 0xCA, 0x19, 0x98, 0x05, 0xC3});
+    put(0x4F7B6A0, {0x80, 0x3D, 0xD1, 0xAB, 0x4C, 0x02, 0x00, 0x0F, 0x95, 0xC0, 0xC3});
+    put(0x4DF8430, {0x48, 0x8D, 0x41, 0x18, 0xC3});
     put(0x1B36C20, {0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0}); // jmp find_record
     const auto target = reinterpret_cast<std::uintptr_t>(&find_record);
     std::memcpy(g_image + 0x1B36C22, &target, sizeof(target));
@@ -126,6 +128,37 @@ void set_breaks(std::int32_t n)
 {
     reinterpret_cast<void (*)(std::uint32_t, std::int32_t)>(g_detours.at(0x450FBE0))(1, n);
 }
+// The HUD manager's table with the pause menu as its second component.
+struct Hud {
+    std::uint64_t vtable[6] = {};
+    std::uint8_t component[0x40] = {};
+    std::uint64_t entries[4] = {};
+    std::uint8_t manager[0x30] = {};
+} g_hud;
+
+void build_hud()
+{
+    const auto address = [](const void* p) { return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(p)); };
+    g_hud.vtable[5] = address(g_image) + 0x4DF8430;
+    const std::uint64_t vtable = address(g_hud.vtable);
+    std::memcpy(g_hud.component, &vtable, 8);
+    g_hud.component[0x34] = 2; // may show
+    g_hud.component[0x3A] = 1; // not shown
+    g_hud.entries[0] = 0x00000001;
+    g_hud.entries[2] = 0x01C46AD2;
+    g_hud.entries[3] = address(g_hud.component);
+    const std::uint64_t entries = address(g_hud.entries);
+    std::memcpy(g_hud.manager + 0x20, &entries, 8);
+    g_hud.manager[0x28] = 2;
+    const std::uint64_t manager = address(g_hud.manager);
+    std::memcpy(g_image + 0x999ABD8, &manager, 8);
+}
+void show_pause_menu(bool on)
+{
+    reinterpret_cast<volatile std::uint8_t*>(g_hud.component)[0x3A] = on ? 2 : 1;
+    ::Sleep(150);
+}
+
 void pause(std::uint64_t rva, bool on)
 {
     *reinterpret_cast<volatile std::uint8_t*>(g_image + rva) = on ? 1 : 0;
@@ -248,6 +281,26 @@ int main(int argc, char** argv)
     CHECK(g_record.score == -7.0f);
     set_breaks(1);
     CHECK(g_record.breaks == 1);
+
+    // The other two signs of a pause work alone too: a filed request, and the
+    // pause menu being on screen.
+    pause(0x7446278, true);
+    click(0x00C0);
+    CHECK(take_buzzes() == 1);
+    pause(0x7446278, false);
+    build_hud();
+    click(0x00C0); // the menu exists but isn't shown
+    CHECK(take_buzzes() == 0);
+    show_pause_menu(true);
+    click(0x00C0);
+    CHECK(take_buzzes() == 2);
+    show_pause_menu(false);
+    // A table that points nowhere is not a pause, and not a crash.
+    g_hud.entries[3] = 0x10;
+    click(0x00C0);
+    CHECK(take_buzzes() == 0);
+    g_tick(nullptr, 0.03);
+    CHECK(g_log.find("saw a pause (signals 15, controllers 2, toggles 6)") != std::string::npos);
 
     shutdown(&host);
     CHECK(g_detours.empty() && g_tick == nullptr);

@@ -29,6 +29,10 @@ The game saves your morality as usual, so points you didn't lose stay with you. 
 - [VISE](https://github.com/letilav0/VISE) 0.9.8 or newer, installed beside `vodka.exe`.
 - An Xbox controller, or one that shows up as one (XInput).
 
+## If nothing happens
+
+Look for `hide-the-bible:` in `vise.log` after resuming. `saw a pause` means the mod noticed the pause menu; `controllers 0` on that line means it found no XInput controller, and `toggles 0` that it saw no click of both sticks.
+
 ## Install
 
 Copy `HideTheBible.asi` into the `plugins` folder beside `vodka.exe`, then start the game. `vise.log` has the line `hide-the-bible: ready` once it runs. To remove the mod, delete the file.
@@ -51,7 +55,7 @@ Without the toolchain file, CMake builds only the unit tests of the rules (`src/
 
 ## How it works
 
-Pausing stops the game's scripts, and script mods with them, so the mod reads the controller on its own thread, and only while the game's own pause flags are set.
+Pausing stops the game's scripts, and script mods with them, so the mod reads the controller on its own thread, and only while the game says it is paused or its pause menu is on screen.
 
 Every morality change earned in play goes through one function of the game. The mod hooks it and drops the negative changes. It also hooks the two functions scripts use to set the score and the breaking points directly, and drops a lower score or a higher count. Before it hooks anything it compares the code at each place with what version 1.0.2.1 has there.
 

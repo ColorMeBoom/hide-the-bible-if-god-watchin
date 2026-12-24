@@ -59,14 +59,27 @@ constexpr std::uint64_t get_breaks_rva = 0x45162F0;
 constexpr std::uint8_t get_breaks_bytes[] = {0x48, 0x83, 0xEC, 0x28, 0xE8, 0x27, 0x09, 0x62, 0xFD};
 using GetBreaksFn = std::int32_t(std::uint32_t character);
 
-// The game's two pause bytes, and the two little functions that return them
-// (their bytes hold the distance to each one, so they prove both offsets).
+// The game has no single pause flag. Scripts set one byte, the frontend another,
+// and any other system can file a pause request, which sets a third. The little
+// functions that return them hold the distance to each, so they prove the offsets.
 constexpr std::uint64_t user_pause_rva = 0xABBE2E0;
 constexpr std::uint64_t menu_pause_rva = 0xABBE2E1;
 constexpr std::uint64_t get_user_pause_rva = 0x523C900;
 constexpr std::uint8_t get_user_pause_bytes[] = {0x8A, 0x05, 0xDA, 0x19, 0x98, 0x05, 0xC3};
 constexpr std::uint64_t get_menu_pause_rva = 0x523C910;
 constexpr std::uint8_t get_menu_pause_bytes[] = {0x0F, 0xB6, 0x05, 0xCA, 0x19, 0x98, 0x05, 0xC3};
+
+constexpr std::uint64_t request_pause_rva = 0x7446278;
+constexpr std::uint64_t get_request_pause_rva = 0x4F7B6A0;
+constexpr std::uint8_t get_request_pause_bytes[] = {0x80, 0x3D, 0xD1, 0xAB, 0x4C, 0x02,
+                                                    0x00, 0x0F, 0x95, 0xC0, 0xC3};
+
+// The pause menu itself: a component in the HUD manager's table of
+// { u32 name hash, pointer }. Its state is where this function says it is.
+constexpr std::uint64_t hud_manager_rva = 0x999ABD8;
+constexpr std::uint64_t hud_state_rva = 0x4DF8430;
+constexpr std::uint8_t hud_state_bytes[] = {0x48, 0x8D, 0x41, 0x18, 0xC3};
+constexpr std::uint32_t pause_menu_hash = 0x01C46AD2;
 
 constexpr std::uint64_t show_hint_native = 0x56495345484E5431; // VISE::_SHOW_HINT
 
@@ -76,6 +89,8 @@ constexpr std::uint64_t show_hint_native = 0x56495345484E5431; // VISE::_SHOW_HI
 std::atomic<bool> g_hidden{false};
 std::atomic<std::uint32_t> g_blocked{0};
 std::atomic<std::uint32_t> g_toggles{0};
+std::atomic<std::uint32_t> g_pause_seen{0}; // every pause signal seen this session, for the log
+std::atomic<std::uint32_t> g_pads_seen{0};  // controllers that answered during a pause, one bit each
 
 // Written before the hooks go live, and valid until the process ends.
 ApplyFn* g_apply = nullptr;
@@ -89,6 +104,7 @@ vise::Host g_host{nullptr};
 vise_handle_t g_tick{};
 std::array<vise_handle_t, 3> g_hooks{};
 std::uint32_t g_announced = 0; // toggles already told to the player (tick thread only)
+std::uint32_t g_logged_pause = 0;
 HANDLE g_stop = nullptr;
 HANDLE g_thread = nullptr;
 
@@ -164,12 +180,69 @@ Fn proc(HMODULE module, const char* name) noexcept
     return fn;
 }
 
-bool paused() noexcept
+// The game may free what it points at while this thread reads it, so its
+// structures are copied through the system, which fails instead of faulting.
+template <typename T>
+bool read(std::uintptr_t address, T& out) noexcept
 {
-    const auto byte = [](std::uint64_t rva) {
-        return *reinterpret_cast<const volatile std::uint8_t*>(g_base + static_cast<std::uintptr_t>(rva));
+    SIZE_T got = 0;
+    return ::ReadProcessMemory(::GetCurrentProcess(), reinterpret_cast<const void*>(address), &out, sizeof(out),
+                               &got) != 0 &&
+           got == sizeof(out);
+}
+
+bool pause_menu_shown() noexcept
+{
+    struct Entry {
+        std::uint32_t hash;
+        std::uint32_t pad;
+        std::uint64_t component;
     };
-    return byte(user_pause_rva) != 0 || byte(menu_pause_rva) != 0;
+    static_assert(sizeof(Entry) == 16);
+    std::uint64_t manager = 0;
+    std::uint64_t entries = 0;
+    std::uint16_t count = 0;
+    if (!read(g_base + hud_manager_rva, manager) || manager == 0 || !read(manager + 0x20, entries) ||
+        !read(manager + 0x28, count) || entries == 0)
+        return false;
+    std::array<Entry, 64> table{}; // the game has 29
+    if (count == 0 || count > table.size())
+        return false;
+    SIZE_T got = 0;
+    const SIZE_T size = count * sizeof(Entry);
+    if (!::ReadProcessMemory(::GetCurrentProcess(), reinterpret_cast<const void*>(entries), table.data(), size, &got) ||
+        got != size)
+        return false;
+    for (std::uint16_t i = 0; i < count; ++i) {
+        if (table[i].hash != pause_menu_hash)
+            continue;
+        const std::uint64_t component = table[i].component;
+        std::uint64_t vtable = 0;
+        std::uint64_t state_fn = 0;
+        std::uint32_t visibility = 0;
+        std::uint16_t hidden_by = 0;
+        std::uint8_t state = 0;
+        return read(component, vtable) && read(vtable + 0x28, state_fn) && state_fn == g_base + hud_state_rva &&
+               read(component + 0x34, visibility) && read(component + 0x38, hidden_by) &&
+               read(component + 0x3A, state) && state == 2 && hidden_by == 0 &&
+               ((visibility & 2u) != 0 || (visibility & 1u) == 0);
+    }
+    return false;
+}
+
+// Which of the pause signals are on; 0 while playing.
+constexpr std::uint32_t pause_script = 1;
+constexpr std::uint32_t pause_frontend = 2;
+constexpr std::uint32_t pause_request = 4;
+constexpr std::uint32_t pause_menu = 8;
+
+std::uint32_t pause_signals() noexcept
+{
+    const auto on = [](std::uint64_t rva) {
+        return *reinterpret_cast<const volatile std::uint8_t*>(g_base + static_cast<std::uintptr_t>(rva)) != 0;
+    };
+    return (on(user_pause_rva) ? pause_script : 0) | (on(menu_pause_rva) ? pause_frontend : 0) |
+           (on(request_pause_rva) ? pause_request : 0) | (pause_menu_shown() ? pause_menu : 0);
 }
 
 // False once the mod is being stopped.
@@ -213,7 +286,9 @@ DWORD WINAPI watch_controller(void*)
     std::array<ULONGLONG, pad_count> ask_again{};
     bool is_paused = false;
     while (wait(is_paused ? poll_ms : idle_ms)) {
-        is_paused = paused();
+        const std::uint32_t signals = pause_signals();
+        is_paused = signals != 0;
+        g_pause_seen.fetch_or(signals, std::memory_order_relaxed);
         if (!is_paused) {
             for (auto& chord : chords)
                 (void)chord.update(false, 0);
@@ -229,6 +304,7 @@ DWORD WINAPI watch_controller(void*)
                 (void)chords[pad].update(false, 0);
                 continue;
             }
+            g_pads_seen.fetch_or(1u << pad, std::memory_order_relaxed);
             if (!chords[pad].update(true, state.buttons))
                 continue;
             const bool now_hidden = !g_hidden.load(std::memory_order_relaxed);
@@ -256,8 +332,19 @@ void show_hint(const char* title, const char* body) noexcept
 
 void VISE_CALL on_tick(void*, double)
 {
+    if (pause_signals() != 0)
+        return;
+    // For bug reports: which signals this session's pauses showed.
+    if (const std::uint32_t seen = g_pause_seen.load(std::memory_order_relaxed); seen != g_logged_pause) {
+        g_logged_pause = seen;
+        char text[96];
+        std::snprintf(text, sizeof(text), "hide-the-bible: saw a pause (signals %u, controllers %u, toggles %u)",
+                      static_cast<unsigned>(seen), static_cast<unsigned>(g_pads_seen.load(std::memory_order_relaxed)),
+                      static_cast<unsigned>(g_toggles.load(std::memory_order_relaxed)));
+        g_host.log(VISE_LOG_INFO, text);
+    }
     const std::uint32_t toggles = g_toggles.load(std::memory_order_acquire);
-    if (toggles == g_announced || paused())
+    if (toggles == g_announced)
         return;
     // Toggled an even number of times in one pause: nothing changed.
     const bool changed = ((toggles - g_announced) & 1u) != 0;
@@ -323,7 +410,9 @@ vise_status_t start()
     if (!code_is(image.image_size, get_score_rva, get_score_bytes) ||
         !code_is(image.image_size, get_breaks_rva, get_breaks_bytes) ||
         !code_is(image.image_size, get_user_pause_rva, get_user_pause_bytes) ||
-        !code_is(image.image_size, get_menu_pause_rva, get_menu_pause_bytes)) {
+        !code_is(image.image_size, get_menu_pause_rva, get_menu_pause_bytes) ||
+        !code_is(image.image_size, get_request_pause_rva, get_request_pause_bytes) ||
+        !code_is(image.image_size, hud_state_rva, hud_state_bytes)) {
         g_host.log(VISE_LOG_ERROR, "hide-the-bible: this is not version 1.0.2.1 of the game; the mod stays off");
         return VISE_ERR_NOT_SUPPORTED;
     }
