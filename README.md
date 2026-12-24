@@ -29,6 +29,15 @@ The game saves your morality as usual, so points you didn't lose stay with you. 
 - [VISE](https://github.com/letilav0/VISE) 0.9.8 or newer, installed beside `vodka.exe`.
 - An Xbox controller, or one that shows up as one (XInput).
 
+### Sounds
+
+To hear a sound on each switch, make a folder named `HideTheBible` beside `HideTheBible.asi` and put two files in it:
+
+- `on.wav` plays when penalties go off
+- `off.wav` plays when they come back
+
+Use 16-bit PCM WAV files. Either one can be left out. The game's volume sliders don't change them. The mod comes without sounds: bring your own.
+
 ## If nothing happens
 
 Look for `hide-the-bible:` in `vise.log` after resuming. `saw a pause` means the mod noticed the pause menu; `controllers 0` on that line means it found no XInput controller, and `toggles 0` that it saw no click of both sticks.

@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstring>
 #include <span>
+#include <string>
 #include <string_view>
 
 namespace {
@@ -270,6 +271,60 @@ void buzz(SetStateFn set_state, DWORD pad, bool now_hidden) noexcept
     }
 }
 
+// The player's own sounds: HideTheBible\\on.wav and off.wav beside the .asi.
+// Either may be missing. A new sound cuts off the one still playing.
+class Sounds {
+public:
+    Sounds() noexcept
+    {
+        HMODULE self = nullptr;
+        if (!::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                  reinterpret_cast<LPCWSTR>(&g_hidden), &self))
+            return;
+        std::array<wchar_t, 1024> path{};
+        const DWORD length = ::GetModuleFileNameW(self, path.data(), static_cast<DWORD>(path.size()));
+        if (length == 0 || length >= path.size())
+            return;
+        try {
+            const std::wstring file(path.data(), length);
+            const std::wstring beside = file.substr(0, file.find_last_of(L"\\/") + 1);
+            folder_ = beside + L"HideTheBible\\";
+            // VISE can run a copy of the .asi from a folder inside plugins.
+            if (::GetFileAttributesW(folder_.c_str()) == INVALID_FILE_ATTRIBUTES)
+                folder_ = beside + L"..\\HideTheBible\\";
+        } catch (...) {
+            return;
+        }
+        if (const HMODULE winmm = ::LoadLibraryExW(L"winmm.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32))
+            play_ = proc<PlayFn>(winmm, "PlaySoundW");
+    }
+    ~Sounds()
+    {
+        if (play_)
+            play_(nullptr, nullptr, 0);
+    }
+    Sounds(const Sounds&) = delete;
+    Sounds& operator=(const Sounds&) = delete;
+
+    void play(bool now_hidden) const noexcept
+    {
+        if (!play_)
+            return;
+        constexpr DWORD async = 0x1, no_default = 0x2, filename = 0x20000; // SND_*
+        try {
+            const std::wstring file = folder_ + (now_hidden ? L"on.wav" : L"off.wav");
+            if (::GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES)
+                play_(file.c_str(), nullptr, async | no_default | filename);
+        } catch (...) {
+        }
+    }
+
+private:
+    using PlayFn = BOOL(WINAPI*)(LPCWSTR, HMODULE, DWORD);
+    std::wstring folder_;
+    PlayFn play_ = nullptr;
+};
+
 DWORD WINAPI watch_controller(void*)
 {
     HMODULE xinput = ::GetModuleHandleW(L"xinput1_4.dll");
@@ -282,6 +337,7 @@ DWORD WINAPI watch_controller(void*)
     if (!get_state)
         return 0;
 
+    const Sounds sounds;
     std::array<bible::PausedChord, pad_count> chords{};
     std::array<ULONGLONG, pad_count> ask_again{};
     bool is_paused = false;
@@ -310,6 +366,7 @@ DWORD WINAPI watch_controller(void*)
             const bool now_hidden = !g_hidden.load(std::memory_order_relaxed);
             g_hidden.store(now_hidden, std::memory_order_relaxed);
             g_toggles.fetch_add(1, std::memory_order_release);
+            sounds.play(now_hidden);
             buzz(set_state, pad, now_hidden);
         }
     }

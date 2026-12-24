@@ -1,2 +1,5 @@
 build*/
 dist/
+# Players bring their own sounds.
+*.wav
+*.mp3
