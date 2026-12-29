@@ -2,6 +2,8 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
+#include <string_view>
 
 namespace bible {
 
@@ -53,5 +55,57 @@ constexpr bool blocks_breaking_points(bool hidden, std::int32_t current, std::in
 {
     return hidden && next > current;
 }
+
+// Custom missions of script mods say about once a second that one is on. The
+// time is counted in script ticks, so a pause does not use it up. It runs out
+// by itself if the script that said so is gone.
+class MissionWatch {
+public:
+    static constexpr double lease = 4.0;  // seconds without word until it is over
+    static constexpr double after = 3.0;  // what the last seconds cost arrives late
+
+    // `payload` is JSON: {"owner":"name","on":true}, in any order.
+    void hear(std::string_view payload)
+    {
+        const std::string_view who = owner(payload);
+        if (says(payload, "true")) {
+            owner_ = who;
+            left_ = lease;
+        } else if (says(payload, "false") && who == owner_ && left_ > after) {
+            left_ = after; // others say "off" too, as they start
+        }
+    }
+    void tick(double dt) noexcept
+    {
+        if (left_ > 0.0 && dt > 0.0)
+            left_ -= dt;
+    }
+    [[nodiscard]] bool on() const noexcept { return left_ > 0.0; }
+
+private:
+    static bool blank(char c) noexcept { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+    static std::string_view value(std::string_view text, std::string_view key)
+    {
+        const auto at = text.find(key);
+        if (at == std::string_view::npos)
+            return {};
+        text.remove_prefix(at + key.size());
+        while (!text.empty() && (blank(text.front()) || text.front() == ':'))
+            text.remove_prefix(1);
+        return text;
+    }
+    static bool says(std::string_view text, std::string_view what) { return value(text, "\"on\"").starts_with(what); }
+    static std::string_view owner(std::string_view text)
+    {
+        text = value(text, "\"owner\"");
+        if (text.empty() || text.front() != '"')
+            return {};
+        text.remove_prefix(1);
+        return text.substr(0, text.find('"'));
+    }
+
+    std::string owner_;
+    double left_ = 0.0;
+};
 
 } // namespace bible

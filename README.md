@@ -23,6 +23,16 @@ While it is on:
 
 The game saves your morality as usual, so points you didn't lose stay with you. The mod itself writes nothing to your save.
 
+### Custom missions
+
+While a custom mission is on, penalties are off by themselves, and count again a few seconds after it ends. There is no buzz and no message; `vise.log` says when it starts and ends, and how many penalties were ignored. The switch on the sticks works as before.
+
+A mission mod says that its mission is on through VISE's events, about once a second:
+
+```luau
+vise.events.emit("sm.mission_on", { owner = "my mission", on = true }) -- and once with on = false at the end
+```
+
 ## What you need
 
 - Version **1.0.2.1** of the game, running on [VODKA](https://github.com/skuza-oss/vodka). On any other version the mod stays off and says so in `vise.log`.

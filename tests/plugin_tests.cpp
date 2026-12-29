@@ -23,6 +23,7 @@ constexpr std::size_t image_size = 0xB000000;
 std::uint8_t* g_image = nullptr;
 std::map<std::uint64_t, void*> g_detours;
 vise_tick_fn g_tick = nullptr;
+vise_event_fn g_event = nullptr;
 std::vector<std::string> g_hints;
 std::string g_log;
 
@@ -44,6 +45,19 @@ vise_status_t VISE_CALL host_register_tick(void*, vise_tick_fn fn, void*, vise_h
 vise_status_t VISE_CALL host_unregister_tick(void*, vise_handle_t)
 {
     g_tick = nullptr;
+    return VISE_OK;
+}
+vise_status_t VISE_CALL host_subscribe(void*, vise_str_view_t name, vise_event_fn fn, void*, vise_handle_t* out)
+{
+    CHECK(vise::view(name) == "sm.mission_on");
+    g_event = fn;
+    out->id = 200;
+    return VISE_OK;
+}
+vise_status_t VISE_CALL host_unsubscribe(void*, vise_handle_t handle)
+{
+    CHECK(handle.id == 200);
+    g_event = nullptr;
     return VISE_OK;
 }
 vise_status_t VISE_CALL host_capability(void*, vise_str_view_t, int32_t* present)
@@ -196,6 +210,8 @@ int main(int argc, char** argv)
     host.target_image = &host_image;
     host.register_hook = &host_hook;
     host.unregister_hook = &host_unhook;
+    host.subscribe_event = &host_subscribe;
+    host.unsubscribe_event = &host_unsubscribe;
     vise_plugin_info_v1 info{};
     info.size = sizeof(info);
 
@@ -229,6 +245,27 @@ int main(int argc, char** argv)
     CHECK(g_record.score == -10.0f);
     set_breaks(1);
     CHECK(g_record.breaks == 1);
+
+    // A custom mission: penalties are off while it says so, and shortly after.
+    const auto mission = [&](std::string_view payload) {
+        g_event(nullptr, vise::view(std::string_view("sm.mission_on")), vise::view(payload));
+        g_tick(nullptr, 0.03);
+    };
+    mission(R"({"on":true,"owner":"rico"})");
+    change(-10.0f);
+    set_score(-50.0f);
+    set_breaks(5);
+    CHECK(g_record.score == -10.0f && g_record.breaks == 1);
+    change(2.0f);
+    CHECK(g_record.score == -8.0f);
+    mission(R"({"on":false,"owner":"rico"})");
+    change(-10.0f);
+    CHECK(g_record.score == -8.0f);
+    g_tick(nullptr, 3.5);
+    CHECK(g_log.find("mission is over (4 penalties ignored)") != std::string::npos);
+    change(-2.0f);
+    CHECK(g_record.score == -10.0f);
+    CHECK(g_hints.empty() && take_buzzes() == 0);
 
     // One stick while paused does nothing either.
     pause(0xABBE2E1, true);
@@ -303,7 +340,7 @@ int main(int argc, char** argv)
     CHECK(g_log.find("saw a pause (signals 15, controllers 2, toggles 6)") != std::string::npos);
 
     shutdown(&host);
-    CHECK(g_detours.empty() && g_tick == nullptr);
+    CHECK(g_detours.empty() && g_tick == nullptr && g_event == nullptr);
 
     if (g_failures == 0)
         std::puts("plugin: all passed");

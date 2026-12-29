@@ -88,7 +88,8 @@ constexpr std::uint64_t show_hint_native = 0x56495345484E5431; // VISE::_SHOW_HI
 // ---------------------------------------------------------------------------
 // State. Never saved: every session starts with penalties on.
 
-std::atomic<bool> g_hidden{false};
+std::atomic<bool> g_hidden{false};  // by the player
+std::atomic<bool> g_mission{false}; // by a custom mission that is on
 std::atomic<std::uint32_t> g_blocked{0};
 std::atomic<std::uint32_t> g_toggles{0};
 std::atomic<bool> g_told{false}; // the last toggle's message was shown while paused
@@ -108,12 +109,19 @@ vise_handle_t g_tick{};
 std::array<vise_handle_t, 3> g_hooks{};
 std::uint32_t g_announced = 0; // toggles already told to the player (tick thread only)
 std::uint32_t g_logged_pause = 0;
+vise_handle_t g_event{};
+bible::MissionWatch g_missions; // script tick thread only
 HANDLE g_stop = nullptr;
 HANDLE g_thread = nullptr;
 
 bool hidden() noexcept
 {
     return g_hidden.load(std::memory_order_relaxed);
+}
+
+bool blocking() noexcept
+{
+    return hidden() || g_mission.load(std::memory_order_relaxed);
 }
 
 void count_blocked() noexcept
@@ -126,7 +134,7 @@ void count_blocked() noexcept
 
 void on_apply(void* record, std::uint32_t reason, float amount)
 {
-    if (bible::blocks_change(hidden(), amount)) {
+    if (bible::blocks_change(blocking(), amount)) {
         count_blocked();
         return;
     }
@@ -135,7 +143,7 @@ void on_apply(void* record, std::uint32_t reason, float amount)
 
 void on_set_score(std::uint32_t character, float score)
 {
-    if (hidden() && bible::blocks_score(true, g_get_score(character), score)) {
+    if (blocking() && bible::blocks_score(true, g_get_score(character), score)) {
         count_blocked();
         return;
     }
@@ -144,7 +152,7 @@ void on_set_score(std::uint32_t character, float score)
 
 void on_set_breaks(std::uint32_t character, std::int32_t count)
 {
-    if (hidden() && bible::blocks_breaking_points(true, g_get_breaks(character), count)) {
+    if (blocking() && bible::blocks_breaking_points(true, g_get_breaks(character), count)) {
         count_blocked();
         return;
     }
@@ -399,10 +407,40 @@ void show_hint(const char* title, const char* body) noexcept
     (void)g_host.invoke_native(show_hint_native, call);
 }
 
-void VISE_CALL on_tick(void*, double)
+// ---------------------------------------------------------------------------
+// Custom missions
+
+constexpr std::string_view mission_event = "sm.mission_on";
+
+void VISE_CALL on_mission(void*, vise_str_view_t, vise_str_view_t payload)
+{
+    g_missions.hear(vise::view(payload));
+}
+
+void watch_missions(double dt) noexcept
+{
+    g_missions.tick(dt);
+    if (g_missions.on() == g_mission.load(std::memory_order_relaxed))
+        return;
+    const bool on = g_missions.on();
+    g_mission.store(on, std::memory_order_relaxed);
+    if (on) {
+        if (!hidden())
+            g_blocked.store(0, std::memory_order_relaxed);
+        g_host.log(VISE_LOG_INFO, "hide-the-bible: a custom mission is on, morality penalties are ignored");
+        return;
+    }
+    char line[112];
+    std::snprintf(line, sizeof(line), "hide-the-bible: the custom mission is over (%u penalties ignored)",
+                  static_cast<unsigned>(g_blocked.load(std::memory_order_relaxed)));
+    g_host.log(VISE_LOG_INFO, line);
+}
+
+void VISE_CALL on_tick(void*, double dt)
 {
     if (pause_signals() != 0)
         return;
+    watch_missions(dt);
     // For bug reports: which signals this session's pauses showed.
     if (const std::uint32_t seen = g_pause_seen.load(std::memory_order_relaxed); seen != g_logged_pause) {
         g_logged_pause = seen;
@@ -452,6 +490,11 @@ void stop() noexcept
     if (vise_handle_valid(g_tick))
         (void)g_host.unregister_tick(g_tick);
     g_tick = {};
+    if (vise_handle_valid(g_event))
+        (void)g_host.unsubscribe_event(g_event);
+    g_event = {};
+    g_missions = {};
+    g_mission.store(false, std::memory_order_relaxed);
     for (auto& hook : g_hooks) {
         if (vise_handle_valid(hook))
             (void)g_host.unregister_hook(hook);
@@ -501,6 +544,10 @@ vise_status_t start()
         return status;
     if (const auto status = g_host.register_tick(&on_tick, nullptr, &g_tick); status != VISE_OK)
         return status;
+
+    // Without the event bus only the sticks switch the penalties off.
+    if (g_host.subscribe_event(mission_event, &on_mission, nullptr, &g_event) != VISE_OK)
+        g_host.log(VISE_LOG_WARN, "hide-the-bible: can't hear of custom missions");
 
     g_stop = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!g_stop)

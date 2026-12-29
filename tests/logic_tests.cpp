@@ -38,6 +38,28 @@ int main()
     CHECK(!blocks_breaking_points(true, 2, 2));
     CHECK(!blocks_breaking_points(true, 2, 0));
 
+    MissionWatch watch;
+    CHECK(!watch.on());
+    watch.hear(R"({"on":false,"owner":"a"})"); // "off" at the start
+    CHECK(!watch.on());
+    watch.hear(R"({"owner":"a","on":true})");
+    CHECK(watch.on());
+    watch.hear(R"({ "on" : false, "owner" : "b" })"); // not theirs
+    watch.tick(3.5);
+    CHECK(watch.on());
+    watch.hear(R"({ "on" : true, "owner" : "a" })");
+    watch.hear(R"({"on":false,"owner":"a"})");
+    watch.tick(2.5);
+    CHECK(watch.on());
+    watch.tick(1.0);
+    CHECK(!watch.on());
+    watch.hear(R"({"on":true,"owner":"a"})");
+    watch.tick(4.5); // the script is gone
+    CHECK(!watch.on());
+    for (const char* odd : {"", "{", "true", "{\"on\"", "{\"on\":", "{\"on\":1}", "{\"owner\":\"a"})
+        watch.hear(odd);
+    CHECK(!watch.on());
+
     if (g_failures == 0)
         std::puts("logic: all passed");
     return g_failures != 0;
